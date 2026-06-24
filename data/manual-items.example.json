@@ -1,0 +1,32 @@
+[
+  {
+    "name": "The Amazing Spider-Man #300",
+    "series": "Marvel Comics · 1988",
+    "number": "300",
+    "franchise": "Comics",
+    "category": "Marvel",
+    "itemType": "comic",
+    "company": "CGC",
+    "gradeNumber": "9.8",
+    "gradeWord": "NM/MT",
+    "gradeType": "cgc_blue",
+    "language": "English",
+    "price": 2500,
+    "image": "https://example.com/asm-300-front.jpg",
+    "back": "https://example.com/asm-300-back.jpg",
+    "cert": "1234567001"
+  },
+  {
+    "name": "One Piece #1",
+    "series": "Weekly Shonen Jump",
+    "number": "1",
+    "franchise": "Comics",
+    "itemType": "comic",
+    "company": "CGC",
+    "gradeNumber": "9.6",
+    "language": "Japanese",
+    "price": 800,
+    "image": "/comics/one-piece-1.webp",
+    "back": "/comics/one-piece-1-back.webp"
+  }
+]

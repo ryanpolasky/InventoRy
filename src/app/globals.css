@@ -1,0 +1,226 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background-color: #030307;
+  color: #f4f3fb;
+  font-family: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow-x: hidden;
+  position: relative;
+}
+
+/* atmospheric ground: a slow, breathing aurora effect without grain.
+   Uses a pseudo-element scaled up and animated. soft radial gradients carry
+   most of the diffusion, so the blur is kept modest for cheaper paints. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: -20%;
+  z-index: -2;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 40% 30%, rgba(103, 232, 249, 0.09), transparent 50%),
+    radial-gradient(circle at 70% 60%, rgba(139, 123, 255, 0.12), transparent 45%),
+    radial-gradient(ellipse at 20% 80%, rgba(244, 114, 182, 0.05), transparent 40%),
+    #030307;
+  filter: blur(60px);
+  animation: aurora-drift 24s infinite alternate ease-in-out;
+  transform-origin: center;
+  will-change: transform;
+}
+
+@keyframes aurora-drift {
+  0% { transform: scale(1) translate(0%, 0%) rotate(0deg); }
+  50% { transform: scale(1.05) translate(2%, 3%) rotate(2deg); }
+  100% { transform: scale(1) translate(-2%, -1%) rotate(-1deg); }
+}
+
+::selection {
+  background: rgba(139, 123, 255, 0.3);
+  color: #fff;
+}
+
+/* thin brass scrollbar. */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: #0a0a0c;
+}
+::-webkit-scrollbar-thumb {
+  background: #2a2a33;
+  border-radius: 999px;
+  border: 2px solid #0a0a0c;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #3a3a45;
+}
+
+@layer utilities {
+  .tnum {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+  }
+  .edge-line {
+    background-image: linear-gradient(
+      90deg,
+      transparent,
+      rgba(139, 123, 255, 0.4),
+      transparent
+    );
+  }
+  /* iridescent gradient text for accents (wordmark, headline word). a slow,
+     reduced-motion-safe pan makes the foil shimmer. */
+  .holo-text {
+    background-image: linear-gradient(
+      100deg,
+      #67e8f9,
+      #a78bfa 42%,
+      #f472b6 72%,
+      #fca5a5
+    );
+    background-size: 220% auto;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    animation: holo-pan 5.5s ease-in-out infinite alternate;
+  }
+  .marquee-clip {
+    container-type: inline-size;
+    display: block;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .marquee-track {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: bottom;
+    white-space: nowrap;
+    will-change: transform;
+  }
+  .group:hover .marquee-track,
+  .group:focus-visible .marquee-track,
+  .marquee-clip:hover .marquee-track {
+    animation: text-marquee var(--marquee-duration, 6.8s) cubic-bezier(0.65, 0, 0.35, 1) 0.25s infinite alternate;
+    max-width: none;
+    overflow: visible;
+    text-overflow: clip;
+  }
+}
+
+/* staggered tile entrance; index drives --d via inline style. */
+@keyframes riseIn {
+  from {
+    opacity: 0;
+    transform: translateY(26px) scale(0.985);
+    filter: blur(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modalIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* foil glint that sweeps across a card on hover. */
+@keyframes glint {
+  0% {
+    transform: translateX(-150%) skewX(-8deg);
+  }
+  100% {
+    transform: translateX(150%) skewX(-8deg);
+  }
+}
+
+@keyframes text-marquee {
+  0%,
+  14% {
+    transform: translateX(0);
+  }
+  86%,
+  100% {
+    transform: translateX(min(0px, calc(-100% + 100cqw)));
+  }
+}
+
+/* holo wordmark shimmer (the "Ry" in InventoRy). */
+@keyframes holo-pan {
+  from {
+    background-position: 0% 50%;
+  }
+  to {
+    background-position: 100% 50%;
+  }
+}
+
+.anim-rise {
+  opacity: 0;
+  animation: riseIn 0.7s cubic-bezier(0.16, 0.84, 0.3, 1) forwards;
+  animation-delay: var(--d, 0ms);
+}
+
+.anim-fade {
+  animation: fadeIn 0.4s ease forwards;
+}
+
+.anim-modal {
+  animation: modalIn 0.5s cubic-bezier(0.16, 0.84, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+  .anim-rise {
+    opacity: 1;
+  }
+  .group:hover .marquee-track,
+  .group:focus-visible .marquee-track,
+  .marquee-clip:hover .marquee-track {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}

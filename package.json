@@ -1,0 +1,42 @@
+{
+  "name": "inventory",
+  "version": "0.1.0",
+  "private": true,
+  "description": "InventoRy — Ryan's graded card collection. A scrollable portfolio of graded slabs you can pull out and inspect in 3D.",
+  "scripts": {
+    "prepare:cards": "node scripts/prepare-collection.mjs",
+    "optimize:images": "node scripts/optimize-images.mjs",
+    "rerank": "node scripts/rerank.mjs",
+    "dev": "next dev",
+    "build": "next build",
+    "build:static": "node scripts/build-static.mjs",
+    "start": "next start",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit"
+  },
+  "overrides": {
+    "postcss": "^8.5.10"
+  },
+  "dependencies": {
+    "@react-three/drei": "^10.7.7",
+    "@react-three/fiber": "^9.6.1",
+    "next": "16.2.6",
+    "node-vibrant": "^4.0.4",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "three": "^0.184.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.9.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@types/three": "^0.184.0",
+    "autoprefixer": "^10.4.20",
+    "eslint": "^9.0.0",
+    "eslint-config-next": "16.2.6",
+    "postcss": "^8.5.10",
+    "sharp": "^0.34.5",
+    "tailwindcss": "^3.4.14",
+    "typescript": "^5.6.3"
+  }
+}

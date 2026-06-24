@@ -1,0 +1,53 @@
+[
+  {
+    "id": "marvel-tails-1",
+    "name": "Marvel Tails",
+    "series": "Marvel Comics · 1983",
+    "number": "1",
+    "franchise": "Comics",
+    "itemType": "comic",
+    "company": "CGC",
+    "gradeNumber": "8.0",
+    "gradeWord": "White Pages",
+    "gradeType": "cgc_blue",
+    "language": "English",
+    "price": 50,
+    "image": "/comics/marvel-tails-1.webp",
+    "back": "/comics/marvel-tails-1-back.webp",
+    "cert": "marvel-tails-1"
+  },
+  {
+    "id": "dc-x-sonic-the-hedgehog-1",
+    "name": "DC x Sonic the Hedgehog",
+    "series": "DC Comics · 2025",
+    "number": "1",
+    "franchise": "Comics",
+    "itemType": "comic",
+    "company": "CGC",
+    "gradeNumber": "9.8",
+    "gradeType": "cgc_blue",
+    "language": "English",
+    "price": 50,
+    "subType": "Universal Second Printing/Variant Cover",
+    "image": "/comics/dc-x-sonic-the-hedgehog-1.webp",
+    "back": "/comics/dc-x-sonic-the-hedgehog-1-back.webp",
+    "cert": "dc-x-sonic-the-hedgehog-1"
+  },
+  {
+    "id": "ditto-63113",
+    "name": "Ditto",
+    "series": "EX Delta Species",
+    "number": "63/113",
+    "franchise": "Comics",
+    "itemType": "card",
+    "company": "PSA",
+    "gradeNumber": "9",
+    "gradeType": "psa",
+    "language": "English",
+    "price": 355,
+    "rarity": "Common",
+    "subType": "[Pikachu]",
+    "image": "/cards/ditto-63113.webp",
+    "cert": "99766710"
+  }
+]
