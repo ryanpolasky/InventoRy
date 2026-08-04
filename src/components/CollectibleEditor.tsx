@@ -10,6 +10,7 @@ import {
 } from "react";
 import type { GradedCard } from "@/lib/types";
 import { holoTypeFor, type HoloType } from "@/lib/holo";
+import { inputClass, StatusNote } from "./admin/AdminShell";
 
 // keep in sync with LANG_CODE in the /api/admin/*-collectible routes + prepare.
 const LANGUAGES = [
@@ -59,10 +60,14 @@ type Msg = { kind: "ok" | "err"; text: string };
 export default function CollectibleEditor({
   pw,
   item,
+  holoOverrides,
+  onHoloChange,
   onSaved,
 }: {
   pw: string;
   item: GradedCard | null; // null => create a brand-new collectible
+  holoOverrides: Record<string, { type?: string }>;
+  onHoloChange: (id: string, type: string) => void;
   onSaved?: (id: string) => void;
 }) {
   const editing = !!item;
@@ -83,7 +88,7 @@ export default function CollectibleEditor({
   const [cert, setCert] = useState("");
   // foil layout override (cards only). "" = auto (use the rarity heuristic).
   const [holoType, setHoloType] = useState<"" | HoloType>("");
-  const [holoOverrides, setHoloOverrides] = useState<Record<string, { type?: string }>>({});
+  const [addedId, setAddedId] = useState<string | null>(null);
 
   const [front, setFront] = useState<File | null>(null);
   const [back, setBack] = useState<File | null>(null);
@@ -95,6 +100,8 @@ export default function CollectibleEditor({
   const [msg, setMsg] = useState<Msg | null>(null);
 
   const seriesRef = useRef<HTMLInputElement>(null);
+  const saveRef = useRef<() => void>(() => {});
+  const holoTouched = useRef(false);
   const canBack = itemType === "comic";
   // the heuristic guess shown next to "Auto" so you know what auto resolves to.
   const holoHeuristic = holoTypeFor({ itemType, subType: variant, rarity });
@@ -157,28 +164,29 @@ export default function CollectibleEditor({
     if (!canBack && back) setBack(null);
   }, [canBack, back]);
 
-  // load the saved holo overrides once (same source as /admin/holo) so the
-  // selector can prefill the current foil layout when editing a card.
-  useEffect(() => {
-    let live = true;
-    fetch("/api/admin/holo-bounds")
-      .then((r) => r.json())
-      .then((d: { bounds?: Record<string, { type?: string }> }) => {
-        if (live && d.bounds) setHoloOverrides(d.bounds);
-      })
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, []);
-
   // prefill the foil selector from the saved override for this card ("" = auto).
+  // skipped once you've touched it, so the overrides landing from the parent's
+  // fetch can't clobber a choice you just made.
   useEffect(() => {
+    if (holoTouched.current) return;
     const t = item ? holoOverrides[item.id]?.type : undefined;
-    setHoloType(
-      t === "full" || t === "window" || t === "reverse" || t === "none" ? t : "",
-    );
+    setHoloType(t === "full" || t === "window" || t === "reverse" || t === "none" ? t : "");
   }, [item, holoOverrides]);
+
+  // ⌘/ctrl+S saves. the ref keeps the listener registered once instead of on
+  // every keystroke in the form.
+  useEffect(() => {
+    saveRef.current = save;
+  });
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== "s" || !(e.metaKey || e.ctrlKey)) return;
+      e.preventDefault();
+      saveRef.current();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   // insert the " · " separator at the caret (company · year), the quick button.
   function insertDot() {
@@ -206,21 +214,6 @@ export default function CollectibleEditor({
     const res = await fetch("/api/admin/upload", { method: "POST", body });
     const data = (await res.json()) as { ok?: boolean; error?: string };
     if (!res.ok || !data.ok) throw new Error(data.error || `Image upload failed (${res.status}).`);
-  }
-
-  // keep the local override map in sync after a save so re-selecting the item
-  // (without a full reload) still reflects the foil layout just chosen.
-  function rememberHolo(id: string) {
-    setHoloOverrides((o) => {
-      const next = { ...o };
-      if (itemType === "card" && holoType) next[id] = { ...next[id], type: holoType };
-      else if (next[id]) {
-        const e = { ...next[id] };
-        delete e.type;
-        next[id] = e;
-      }
-      return next;
-    });
   }
 
   async function save() {
@@ -272,7 +265,7 @@ export default function CollectibleEditor({
         setFront(null);
         setBack(null);
         if (replaced.length) setVer(Date.now());
-        rememberHolo(item.id);
+        onHoloChange(item.id, itemType === "card" ? holoType : "");
         setMsg({
           kind: "ok",
           text: `Saved ${data.name ?? name}${
@@ -308,10 +301,11 @@ export default function CollectibleEditor({
         }
         setMsg({
           kind: "ok",
-          text: `Added \u201c${data.name}\u201d (${data.id}). Reload the gallery to see it.`,
+          text: `Added \u201c${data.name}\u201d (${data.id}).`,
         });
         if (data.id) {
-          rememberHolo(data.id);
+          setAddedId(data.id);
+          onHoloChange(data.id, itemType === "card" ? holoType : "");
           onSaved?.(data.id);
         }
         setName("");
@@ -335,15 +329,16 @@ export default function CollectibleEditor({
 
   const curFront = item ? `${item.image}${ver ? `?v=${ver}` : ""}` : "";
   const curBack = item && item.imageBack ? `${item.imageBack}${ver ? `?v=${ver}` : ""}` : "";
+  const canSave = !busy && !!name.trim() && (editing || !!front);
 
   return (
-    <section className="rounded-2xl border border-edge bg-panel/60 p-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
+    <section className="rounded-2xl border border-edge bg-panel/60">
+      <header className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 rounded-t-2xl border-b border-edge/60 bg-panel/95 px-5 py-3.5 backdrop-blur">
         <div className="min-w-0">
-          <h2 className="truncate font-display text-xl font-semibold">
+          <h2 className="truncate font-display text-lg font-semibold">
             {editing ? name || item?.name : "New collectible"}
           </h2>
-          <p className="truncate font-mono text-[10px] uppercase tracking-[0.18em] text-mute">
+          <p className="truncate font-mono text-[9px] uppercase tracking-[0.18em] text-mute">
             {editing ? item?.id : "writes data/manual-items.json + cards.json"}
           </p>
         </div>
@@ -362,9 +357,9 @@ export default function CollectibleEditor({
             </button>
           ))}
         </div>
-      </div>
+      </header>
 
-      <div className="mt-5 grid gap-4 sm:grid-cols-2">
+      <Group title="Identity">
         <Field label="Name" required className="sm:col-span-2">
           <Input value={name} onChange={setName} placeholder="Dark Dragonite" />
         </Field>
@@ -418,7 +413,9 @@ export default function CollectibleEditor({
             placeholder={itemType === "comic" ? "Newsstand / 1:25" : "Alternate Art"}
           />
         </Field>
+      </Group>
 
+      <Group title="Grading">
         <Field label="Grader">
           <Select value={company} onChange={setCompany} options={COMPANIES} />
         </Field>
@@ -453,12 +450,17 @@ export default function CollectibleEditor({
         <Field label="Cert / ref (optional)" className="sm:col-span-2">
           <Input value={cert} onChange={setCert} placeholder="auto" />
         </Field>
+      </Group>
 
-        {itemType === "card" && (
-          <Field label="Holo / foil" className="sm:col-span-2">
+      {itemType === "card" && (
+        <Group title="Foil">
+          <Field label="Holo / foil layout" className="sm:col-span-2">
             <select
               value={holoType}
-              onChange={(e) => setHoloType(e.target.value as "" | HoloType)}
+              onChange={(e) => {
+                holoTouched.current = true;
+                setHoloType(e.target.value as "" | HoloType);
+              }}
               className={inputClass}
             >
               {HOLO_TYPE_OPTIONS.map((o) => (
@@ -467,59 +469,77 @@ export default function CollectibleEditor({
                 </option>
               ))}
             </select>
+            <span className="mt-1.5 block font-mono text-[9px] uppercase tracking-wider text-mute/70">
+              dial the window in the holo tab
+            </span>
           </Field>
-        )}
-      </div>
+        </Group>
+      )}
 
-      {/* images */}
-      <div className={`mt-5 grid gap-3 ${canBack ? "sm:grid-cols-2" : ""}`}>
+      <Group title="Art">
         <ImageSlot
-          label={editing ? "Front image - drop to replace" : "Front image"}
+          label={editing ? "Front - drop to replace" : "Front image"}
           required={!editing}
           current={curFront}
           previewUrl={frontUrl}
           file={front}
           onFile={setFront}
+          className={canBack ? "" : "sm:col-span-2"}
         />
         {canBack && (
           <ImageSlot
-            label={editing ? "Back image - drop to replace" : "Back image (optional)"}
+            label={editing ? "Back - drop to replace" : "Back image (optional)"}
             current={curBack}
             previewUrl={backUrl}
             file={back}
             onFile={setBack}
           />
         )}
-      </div>
+      </Group>
 
-      {msg && (
-        <p
-          className={`mt-4 rounded-lg border px-3 py-2 text-sm ${
-            msg.kind === "ok"
-              ? "border-iris2/40 bg-iris2/10 text-iris2"
-              : "border-psa/50 bg-psa/10 text-psa"
-          }`}
+      <footer className="sticky bottom-0 z-10 flex flex-wrap items-center gap-3 rounded-b-2xl border-t border-edge/60 bg-panel/95 px-5 py-3.5 backdrop-blur">
+        <button
+          type="button"
+          onClick={save}
+          disabled={!canSave}
+          className="inline-flex w-fit items-center gap-2 rounded-xl bg-iris px-5 py-2.5 text-sm font-semibold text-void transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
         >
-          {msg.text}
-        </p>
-      )}
-
-      <button
-        type="button"
-        onClick={save}
-        disabled={busy || !name.trim() || (!editing && !front)}
-        className="mt-5 inline-flex w-fit items-center gap-2 rounded-xl bg-iris px-5 py-2.5 text-sm font-semibold text-void transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
-      >
-        {busy ? "Saving…" : editing ? "Save changes" : "Add collectible"}
-      </button>
+          {busy ? "Saving…" : editing ? "Save changes" : "Add collectible"}
+        </button>
+        <span className="font-mono text-[9px] uppercase tracking-[0.16em] text-mute">⌘/ctrl + s</span>
+        {msg && (
+          <div className="min-w-0 flex-1">
+            <StatusNote kind={msg.kind}>
+              {msg.text}{" "}
+              {msg.kind === "ok" && (
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="underline underline-offset-2"
+                >
+                  {addedId ? "reload to edit it" : "reload to see it"}
+                </button>
+              )}
+            </StatusNote>
+          </div>
+        )}
+      </footer>
     </section>
   );
 }
 
 // ---- small presentational helpers -----------------------------------------
 
-const inputClass =
-  "w-full rounded-lg border border-edge bg-ink px-3 py-2 text-sm text-bone outline-none transition-colors placeholder:text-mute/50 focus:border-iris";
+function Group({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <fieldset className="mx-5 mt-5 rounded-xl border border-edge/70 bg-ink/20 p-4 last-of-type:mb-5">
+      <legend className="px-1.5 font-mono text-[9px] uppercase tracking-[0.24em] text-mute">
+        {title}
+      </legend>
+      <div className="grid gap-4 sm:grid-cols-2">{children}</div>
+    </fieldset>
+  );
+}
 
 function Field({
   label,
@@ -593,6 +613,7 @@ function ImageSlot({
   previewUrl,
   file,
   onFile,
+  className,
 }: {
   label: string;
   required?: boolean;
@@ -600,6 +621,7 @@ function ImageSlot({
   previewUrl: string | null;
   file: File | null;
   onFile: (f: File | null) => void;
+  className?: string;
 }) {
   function onInput(e: ChangeEvent<HTMLInputElement>) {
     onFile(e.target.files?.[0] ?? null);
@@ -615,7 +637,7 @@ function ImageSlot({
     <label
       onDragOver={(e) => e.preventDefault()}
       onDrop={onDrop}
-      className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-edge bg-ink/60 p-4 text-center transition-colors hover:border-iris"
+      className={`flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-edge bg-ink/60 p-4 text-center transition-colors hover:border-iris ${className ?? ""}`}
     >
       <span className="font-mono text-[9px] uppercase tracking-[0.2em] text-mute">
         {label}
@@ -624,7 +646,13 @@ function ImageSlot({
       <div className="relative flex h-36 w-full items-center justify-center overflow-hidden rounded-lg bg-void/40">
         {shown ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={shown} alt={label} className="h-full w-full object-contain" />
+          <img
+            src={shown}
+            alt={label}
+            loading="lazy"
+            decoding="async"
+            className="h-full w-full object-contain"
+          />
         ) : (
           <span className="text-xs text-mute">drop or click</span>
         )}

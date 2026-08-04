@@ -7,6 +7,7 @@
     "prepare:cards": "node scripts/prepare-collection.mjs",
     "optimize:images": "node scripts/optimize-images.mjs",
     "rerank": "node scripts/rerank.mjs",
+    "repair:manual": "node scripts/repair-manual.mjs",
     "dev": "next dev",
     "build": "next build",
     "build:static": "node scripts/build-static.mjs",

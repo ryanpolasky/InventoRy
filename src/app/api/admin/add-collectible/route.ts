@@ -82,13 +82,26 @@ function uniqueId(base: string, taken: Set<string>): string {
   return `${root}-${n}`;
 }
 
+// a missing file is fine (start empty); anything else is NOT. these files get
+// fully rewritten below, so swallowing a read error would silently truncate the
+// source of truth - that's how manual items lose their price and fall to the
+// bottom of the value sort. fail the request instead.
 async function readJsonArray<T>(p: string): Promise<T[]> {
+  let text: string;
   try {
-    const parsed = JSON.parse(await readFile(p, "utf8"));
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
-  } catch {
-    return [];
+    text = await readFile(p, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw new Error(`Could not read ${path.basename(p)}: ${(err as Error).message}`);
   }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    throw new Error(`${path.basename(p)} is not valid JSON: ${(err as Error).message}`);
+  }
+  if (!Array.isArray(parsed)) throw new Error(`${path.basename(p)} is not a JSON array.`);
+  return parsed as T[];
 }
 
 // compress to webp (q82) like the rest of the pipeline, then write under public/.
@@ -193,9 +206,16 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   // ---- id + paths --------------------------------------------------------
-  const cards = await readJsonArray<CardRow>(CARDS_PATH);
-  const manual = await readJsonArray<ManualItem>(MANUAL_PATH);
-  const collectrRaw = await readJsonArray<Record<string, unknown>>(COLLECTR_PATH);
+  let cards: CardRow[];
+  let manual: ManualItem[];
+  let collectrRaw: Record<string, unknown>[];
+  try {
+    cards = await readJsonArray<CardRow>(CARDS_PATH);
+    manual = await readJsonArray<ManualItem>(MANUAL_PATH);
+    collectrRaw = await readJsonArray<Record<string, unknown>>(COLLECTR_PATH);
+  } catch (err) {
+    return json({ error: (err as Error).message }, 500);
+  }
   const taken = new Set<string>(
     [...cards.map((c) => String(c.id)), ...manual.map((m) => String(m.id ?? ""))].filter(Boolean),
   );

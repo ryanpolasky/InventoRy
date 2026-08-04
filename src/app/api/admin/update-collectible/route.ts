@@ -50,13 +50,26 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
+// a missing file is fine (start empty); anything else is NOT. these files get
+// fully rewritten below, so swallowing a read error would silently truncate the
+// source of truth - that's how manual items lose their price and fall to the
+// bottom of the value sort. fail the request instead.
 async function readJsonArray<T>(p: string): Promise<T[]> {
+  let text: string;
   try {
-    const parsed = JSON.parse(await readFile(p, "utf8"));
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
-  } catch {
-    return [];
+    text = await readFile(p, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw new Error(`Could not read ${path.basename(p)}: ${(err as Error).message}`);
   }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    throw new Error(`${path.basename(p)} is not valid JSON: ${(err as Error).message}`);
+  }
+  if (!Array.isArray(parsed)) throw new Error(`${path.basename(p)} is not a JSON array.`);
+  return parsed as T[];
 }
 
 // surgically set a collectr row's market_price by anchoring on its owned-product
@@ -96,7 +109,12 @@ export async function POST(req: Request): Promise<Response> {
   const id = str(body.id);
   if (!id) return json({ error: "id is required." }, 400);
 
-  const cards = await readJsonArray<CardRow>(CARDS_PATH);
+  let cards: CardRow[];
+  try {
+    cards = await readJsonArray<CardRow>(CARDS_PATH);
+  } catch (err) {
+    return json({ error: (err as Error).message }, 500);
+  }
   const card = cards.find((c) => String(c.id) === id);
   if (!card) return json({ error: `No item with id "${id}".` }, 404);
 
@@ -164,18 +182,28 @@ export async function POST(req: Request): Promise<Response> {
   });
 
   // ---- price source + rank map --------------------------------------------
-  const manual = await readJsonArray<ManualItem>(MANUAL_PATH);
-  const collectr = await readJsonArray<Record<string, unknown>>(COLLECTR_PATH);
+  let manual: ManualItem[];
+  let collectr: Record<string, unknown>[];
+  try {
+    manual = await readJsonArray<ManualItem>(MANUAL_PATH);
+    collectr = await readJsonArray<Record<string, unknown>>(COLLECTR_PATH);
+  } catch (err) {
+    return json({ error: (err as Error).message }, 500);
+  }
   const manualItem = manual.find((m) => String(m.id ?? "") === id);
 
   const priceById = new Map<string, number>();
+  const collectrIds = new Set<string>();
   for (const c of collectr) {
-    priceById.set(String(c.user_owned_product_id ?? ""), num(c.market_price));
+    const cid = String(c.user_owned_product_id ?? "");
+    collectrIds.add(cid);
+    priceById.set(cid, num(c.market_price));
   }
   for (const m of manual) priceById.set(String(m.id ?? ""), num(m.price));
 
   let writeManual = false;
   let collectrPrice: number | null = null;
+  let source = manualItem ? "manual" : collectrIds.has(id) ? "collectr" : "adopted";
 
   if (manualItem) {
     // keep the manual source in sync so a future re-prep reproduces this item.
@@ -206,10 +234,43 @@ export async function POST(req: Request): Promise<Response> {
       priceById.set(id, price ?? 0);
     }
     writeManual = true;
-  } else if (priceProvided) {
-    // collectr item: persist the price back to the export (surgical write).
-    collectrPrice = price ?? 0;
-    priceById.set(id, price ?? 0);
+  } else if (collectrIds.has(id)) {
+    if (priceProvided) {
+      // collectr item: persist the price back to the export (surgical write).
+      collectrPrice = price ?? 0;
+      priceById.set(id, price ?? 0);
+    }
+  } else {
+    // orphan: baked into cards.json but present in NO source file, so it has no
+    // price and sinks to the bottom of the value sort. writing a price used to
+    // be dropped on the floor here (patchCollectrPrice can't find the id).
+    // adopt it into manual-items.json instead - that makes the price stick, and
+    // stops the next `npm run prepare:cards` from deleting the item outright.
+    const adopted: ManualItem = { id, name };
+    if (series) adopted.series = series;
+    if (number) adopted.number = number;
+    adopted.franchise = franchise;
+    if (category !== franchise) adopted.category = category;
+    adopted.itemType = itemType;
+    adopted.company = company;
+    if (gradeNumber) adopted.gradeNumber = gradeNumber;
+    if (gradeWord) adopted.gradeWord = gradeWord;
+    if (gradeLabel !== (gradeNumber ? `${company} ${gradeNumber}` : company)) {
+      adopted.gradeLabel = gradeLabel;
+    }
+    adopted.gradeType = gradeType;
+    adopted.language = language;
+    if (priceProvided && price && price > 0) adopted.price = price;
+    if (rarity) adopted.rarity = rarity;
+    if (subType) adopted.subType = subType;
+    adopted.image = str(card.image);
+    const backPath = str(card.imageBack);
+    if (backPath) adopted.back = backPath;
+    adopted.cert = cert;
+    manual.push(adopted);
+    writeManual = true;
+    source = "adopted";
+    if (priceProvided) priceById.set(id, price ?? 0);
   }
 
   // ---- re-rank everything by price (ties keep their order) -----------------
@@ -246,6 +307,6 @@ export async function POST(req: Request): Promise<Response> {
     itemType,
     gradeLabel,
     langCode: langCodeFor(language),
-    source: manualItem ? "manual" : "collectr",
+    source,
   });
 }

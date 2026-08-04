@@ -2,15 +2,14 @@
 
 import {
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import Link from "next/link";
 import rawCards from "@/data/cards.json";
-import Wordmark from "./Wordmark";
 import type { GradedCard } from "@/lib/types";
 import {
   defaultWindowFor,
@@ -18,12 +17,25 @@ import {
   type HoloType,
   type HoloWindow,
 } from "@/lib/holo";
+import { AdminShell, StatusNote, useAdminPassword } from "./admin/AdminShell";
+import ItemPicker, { type PickerItem } from "./admin/ItemPicker";
 
 type Override = { type?: HoloType; window?: HoloWindow };
 type Overrides = Record<string, Override>;
 
-const CARDS = (rawCards as GradedCard[]).filter((c) => c.itemType === "card");
-const PW_KEY = "inventory-admin-pw";
+// only cards can foil, and the heuristic guess never changes - resolve the whole
+// list (and its search text) once at module scope instead of on every keystroke.
+type Entry = { card: GradedCard; guess: HoloType; hay: string };
+const ENTRIES: Entry[] = (rawCards as GradedCard[])
+  .filter((c) => c.itemType === "card")
+  .map((card) => ({
+    card,
+    guess: holoTypeFor(card),
+    hay: `${card.name} ${card.set} ${card.rarity} ${card.subType}`.toLowerCase(),
+  }))
+  .sort((a, b) => a.card.name.localeCompare(b.card.name));
+const BY_ID = new Map(ENTRIES.map((e) => [e.card.id, e]));
+
 const TYPES: { value: HoloType; label: string; hint: string }[] = [
   { value: "full", label: "Full art", hint: "whole card foils" },
   { value: "window", label: "Window", hint: "only the artwork window" },
@@ -36,110 +48,135 @@ function clamp(n: number, lo: number, hi: number): number {
 }
 
 export default function HoloBoundsEditor() {
-  const [pw, setPw] = useState("");
+  const { pw, setPw } = useAdminPassword();
   const [query, setQuery] = useState("");
   const [showAll, setShowAll] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [overrides, setOverrides] = useState<Overrides>({});
+  // types and windows live in separate maps on purpose: dragging the rect only
+  // touches `windows`, so the card list (which depends on `types`) stays put
+  // instead of re-filtering on every pointer frame.
+  const [types, setTypes] = useState<Record<string, HoloType>>({});
+  const [windows, setWindows] = useState<Record<string, HoloWindow>>({});
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const deferredQuery = useDeferredValue(query);
 
   const boxRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{
     mode: "move" | "nw" | "ne" | "sw" | "se";
     startX: number;
     startY: number;
+    box: DOMRect;
     orig: HoloWindow;
   } | null>(null);
 
-  // restore the shared admin password + load any saved bounds.
   useEffect(() => {
-    const saved = sessionStorage.getItem(PW_KEY);
-    if (saved) setPw(saved);
+    let live = true;
     fetch("/api/admin/holo-bounds")
       .then((r) => r.json())
       .then((d: { bounds?: Overrides }) => {
-        if (d.bounds) setOverrides(d.bounds);
+        if (!live || !d.bounds) return;
+        const t: Record<string, HoloType> = {};
+        const w: Record<string, HoloWindow> = {};
+        for (const [id, ov] of Object.entries(d.bounds)) {
+          if (ov?.type) t[id] = ov.type;
+          if (ov?.window) w[id] = ov.window;
+        }
+        setTypes(t);
+        setWindows(w);
       })
       .catch(() => {});
+    return () => {
+      live = false;
+    };
   }, []);
-  useEffect(() => {
-    if (pw) sessionStorage.setItem(PW_KEY, pw);
-  }, [pw]);
 
-  const list = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return CARDS.filter((c) => {
-      const heuristic = holoTypeFor(c);
-      const type = overrides[c.id]?.type ?? heuristic;
-      if (!showAll && type === "none") return false;
-      if (!q) return true;
-      return (
-        c.name.toLowerCase().includes(q) ||
-        c.set.toLowerCase().includes(q) ||
-        c.rarity.toLowerCase().includes(q) ||
-        c.subType.toLowerCase().includes(q)
-      );
-    }).sort((a, b) => a.name.localeCompare(b.name));
-  }, [query, showAll, overrides]);
-
-  const selected = useMemo(
-    () => CARDS.find((c) => c.id === selectedId) ?? null,
-    [selectedId],
+  // which cards carry a hand-dialled window, as a value that only changes when
+  // the SET changes - so dragging an existing window leaves the list memo alone.
+  const windowKeys = useMemo(() => Object.keys(windows).sort().join("|"), [windows]);
+  const windowIds = useMemo(
+    () => new Set(windowKeys ? windowKeys.split("|") : []),
+    [windowKeys],
   );
 
-  const effType: HoloType = selected
-    ? overrides[selected.id]?.type ?? holoTypeFor(selected)
-    : "none";
-  const effWindow: HoloWindow = selected
-    ? overrides[selected.id]?.window ?? defaultWindowFor()
+  const items = useMemo<PickerItem[]>(() => {
+    const q = deferredQuery.trim().toLowerCase();
+    const out: PickerItem[] = [];
+    for (const { card, guess, hay } of ENTRIES) {
+      const override = types[card.id];
+      const type = override ?? guess;
+      if (!showAll && type === "none") continue;
+      if (q && !hay.includes(q)) continue;
+      out.push({
+        id: card.id,
+        title: card.name,
+        subtitle: `${card.rarity || "—"} · ${card.subType || "—"}`,
+        thumb: card.image,
+        marked: !!override || windowIds.has(card.id),
+        badges: [{ text: type, tone: override ? "iris" : "mute" }],
+      });
+    }
+    return out;
+  }, [deferredQuery, showAll, types, windowIds]);
+
+  const selected = BY_ID.get(selectedId ?? "") ?? null;
+  const card = selected?.card ?? null;
+  const effType: HoloType = selected ? types[selected.card.id] ?? selected.guess : "none";
+  const effWindow: HoloWindow = card
+    ? windows[card.id] ?? defaultWindowFor()
     : { x: 0, y: 0, w: 1, h: 1 };
+  const hasOverride = !!card && (card.id in types || card.id in windows);
 
-  const setType = useCallback(
-    (id: string, type: HoloType) => {
-      setOverrides((o) => ({ ...o, [id]: { ...o[id], type } }));
-      setDirty(true);
-      setMsg(null);
-    },
-    [],
-  );
+  const pick = useCallback((id: string) => {
+    setSelectedId(id);
+    setMsg(null);
+  }, []);
 
-  const setWindow = useCallback(
-    (id: string, win: HoloWindow) => {
-      setOverrides((o) => ({ ...o, [id]: { ...o[id], window: win } }));
-      setDirty(true);
-    },
-    [],
-  );
+  function setType(id: string, type: HoloType) {
+    setTypes((t) => ({ ...t, [id]: type }));
+    setDirty(true);
+    setMsg(null);
+  }
 
-  const resetCard = useCallback((id: string) => {
-    setOverrides((o) => {
-      const next = { ...o };
+  function setWindow(id: string, win: HoloWindow) {
+    setWindows((w) => ({ ...w, [id]: win }));
+    setDirty(true);
+  }
+
+  function resetCard(id: string) {
+    setTypes((t) => {
+      const next = { ...t };
+      delete next[id];
+      return next;
+    });
+    setWindows((w) => {
+      const next = { ...w };
       delete next[id];
       return next;
     });
     setDirty(true);
     setMsg(null);
-  }, []);
+  }
 
   function startDrag(
     e: ReactPointerEvent,
     mode: "move" | "nw" | "ne" | "sw" | "se",
   ) {
-    if (!selected) return;
+    const box = boxRef.current?.getBoundingClientRect();
+    if (!card || !box) return;
     e.preventDefault();
     e.stopPropagation();
     (e.target as Element).setPointerCapture?.(e.pointerId);
-    dragRef.current = { mode, startX: e.clientX, startY: e.clientY, orig: { ...effWindow } };
+    // the rect is measured once per drag, not once per pointer frame.
+    dragRef.current = { mode, startX: e.clientX, startY: e.clientY, box, orig: { ...effWindow } };
   }
 
   function onMove(e: ReactPointerEvent) {
     const d = dragRef.current;
-    const box = boxRef.current?.getBoundingClientRect();
-    if (!d || !box || !selected) return;
-    const dx = (e.clientX - d.startX) / box.width;
-    const dy = (e.clientY - d.startY) / box.height;
+    if (!d || !card) return;
+    const dx = (e.clientX - d.startX) / d.box.width;
+    const dy = (e.clientY - d.startY) / d.box.height;
     let { x, y, w, h } = d.orig;
     const MIN = 0.04;
     if (d.mode === "move") {
@@ -159,7 +196,7 @@ export default function HoloBoundsEditor() {
       }
       if (d.mode.includes("s")) h = clamp(h + dy, MIN, 1 - y);
     }
-    setWindow(selected.id, { x, y, w, h });
+    setWindow(card.id, { x, y, w, h });
   }
 
   function endDrag(e: ReactPointerEvent) {
@@ -172,13 +209,21 @@ export default function HoloBoundsEditor() {
       setMsg({ kind: "err", text: "Enter the admin password first." });
       return;
     }
+    const bounds: Overrides = {};
+    for (const id of new Set([...Object.keys(types), ...Object.keys(windows)])) {
+      const entry: Override = {};
+      if (types[id]) entry.type = types[id];
+      if (windows[id]) entry.window = windows[id];
+      if (entry.type || entry.window) bounds[id] = entry;
+    }
+
     setBusy(true);
     setMsg(null);
     try {
       const res = await fetch("/api/admin/holo-bounds", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ password: pw, bounds: overrides }),
+        body: JSON.stringify({ password: pw, bounds }),
       });
       const data = (await res.json()) as { ok?: boolean; count?: number; error?: string };
       if (!res.ok || !data.ok) {
@@ -197,143 +242,64 @@ export default function HoloBoundsEditor() {
   const showRect = effType === "window" || effType === "reverse";
 
   return (
-    <main className="min-h-screen bg-void px-5 py-10 text-bone sm:px-10">
-      <div className="mx-auto max-w-5xl">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h1 className="font-display text-3xl font-bold tracking-tight">
-              <Wordmark /> · holo editor
-            </h1>
-            <p className="mt-1 font-mono text-[10px] uppercase tracking-[0.22em] text-mute">
-              set the foil type + artwork window per card
-            </p>
-          </div>
-          <div className="flex items-center gap-4">
-            <Link
-              href="/admin"
-              className="font-mono text-[10px] uppercase tracking-[0.2em] text-mute underline-offset-4 transition-colors hover:text-bone hover:underline"
-            >
-              art uploader
-            </Link>
-            <Link
-              href="/"
-              className="font-mono text-[10px] uppercase tracking-[0.2em] text-mute underline-offset-4 transition-colors hover:text-bone hover:underline"
-            >
-              &larr; back to vault
-            </Link>
-          </div>
-        </div>
-
-        <div className="mt-7 flex flex-wrap items-end gap-4">
-          <label className="block">
-            <span className="font-mono text-[10px] uppercase tracking-[0.22em] text-mute">
-              Admin password
-            </span>
-            <input
-              type="password"
-              value={pw}
-              onChange={(e) => setPw(e.target.value)}
-              placeholder="ADMIN_PASSWORD"
-              autoComplete="current-password"
-              className="mt-2 w-full max-w-xs rounded-xl border border-edge bg-ink px-4 py-2.5 font-mono text-sm text-bone outline-none transition-colors placeholder:text-mute/50 focus:border-iris"
-            />
-          </label>
+    <AdminShell
+      tab="holo"
+      subtitle="set the foil type + artwork window per card"
+      pw={pw}
+      onPw={setPw}
+      actions={
+        <>
+          {msg && <StatusNote kind={msg.kind}>{msg.text}</StatusNote>}
           <button
+            type="button"
             onClick={save}
             disabled={busy || !dirty}
-            className="inline-flex h-[42px] items-center gap-2 rounded-xl bg-iris px-5 text-sm font-semibold text-void transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex h-[38px] items-center gap-2 rounded-xl bg-iris px-4 text-sm font-semibold text-void transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
           >
             {busy ? "Saving…" : dirty ? "Save changes" : "Saved"}
           </button>
-          {msg && (
-            <p
-              className={`rounded-lg border px-3 py-2 text-sm ${
-                msg.kind === "ok"
-                  ? "border-iris2/40 bg-iris2/10 text-iris2"
-                  : "border-psa/50 bg-psa/10 text-psa"
-              }`}
-            >
-              {msg.text}
-            </p>
-          )}
-        </div>
-
-        <div className="mt-8 grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
-          {/* card picker */}
-          <section className="rounded-2xl border border-edge bg-panel/60 p-4">
+        </>
+      }
+    >
+      <ItemPicker
+        items={items}
+        selectedId={selectedId}
+        onSelect={pick}
+        query={query}
+        onQuery={setQuery}
+        placeholder="Search cards…"
+        toolbar={
+          <label className="flex items-center gap-2 px-1 font-mono text-[10px] uppercase tracking-wider text-mute">
             <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search cards…"
-              className="w-full rounded-lg border border-edge bg-ink px-3 py-2 text-sm text-bone outline-none transition-colors placeholder:text-mute/50 focus:border-iris"
-              spellCheck={false}
+              type="checkbox"
+              checked={showAll}
+              onChange={(e) => setShowAll(e.target.checked)}
+              className="accent-iris"
             />
-            <label className="mt-2 flex items-center gap-2 px-1 font-mono text-[10px] uppercase tracking-wider text-mute">
-              <input
-                type="checkbox"
-                checked={showAll}
-                onChange={(e) => setShowAll(e.target.checked)}
-                className="accent-iris"
-              />
-              show non-foil cards too
-            </label>
-            <div className="mt-3 max-h-[58vh] space-y-1 overflow-y-auto pr-1">
-              {list.map((c) => {
-                const active = c.id === selectedId;
-                const type = overrides[c.id]?.type ?? holoTypeFor(c);
-                const edited = !!overrides[c.id];
-                return (
-                  <button
-                    key={c.id}
-                    onClick={() => {
-                      setSelectedId(c.id);
-                      setMsg(null);
-                    }}
-                    className={`flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left transition-colors ${
-                      active
-                        ? "border-iris/60 bg-iris/15"
-                        : "border-transparent hover:border-edge hover:bg-white/5"
-                    }`}
-                  >
-                    <span className="min-w-0">
-                      <span className="block truncate text-sm font-medium text-bone">{c.name}</span>
-                      <span className="block truncate font-mono text-[10px] uppercase tracking-wider text-mute">
-                        {c.rarity || "-"} · {c.subType || "-"}
-                      </span>
-                    </span>
-                    <span className="flex shrink-0 items-center gap-1.5">
-                      {edited && <span className="h-1.5 w-1.5 rounded-full bg-iris2" title="has override" />}
-                      <span className="rounded-md border border-edge px-1.5 py-0.5 font-mono text-[8px] uppercase tracking-wider text-mute">
-                        {type}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-              {list.length === 0 && (
-                <p className="px-2 py-6 text-center text-sm text-mute">no matches</p>
-              )}
-            </div>
-          </section>
+            show non-foil cards too
+          </label>
+        }
+      />
 
-          {/* editor */}
+      <div className="min-h-0 lg:overflow-y-auto">
           <section className="rounded-2xl border border-edge bg-panel/60 p-5">
-            {!selected ? (
+            {!card ? (
               <div className="flex h-full min-h-[40vh] items-center justify-center text-center text-sm text-mute">
                 pick a card to set its foil
               </div>
             ) : (
               <div className="flex flex-col gap-5">
                 <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <h2 className="font-display text-xl font-semibold">{selected.name}</h2>
-                    <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-mute">
-                      {selected.rarity} · {selected.subType || "-"} · {selected.id}
+                  <div className="min-w-0">
+                    <h2 className="truncate font-display text-xl font-semibold">{card.name}</h2>
+                    <p className="truncate font-mono text-[10px] uppercase tracking-[0.18em] text-mute">
+                      {card.rarity || "—"} · {card.subType || "—"} · {card.id}
                     </p>
                   </div>
-                  {overrides[selected.id] && (
+                  {hasOverride && (
                     <button
-                      onClick={() => resetCard(selected.id)}
+                      type="button"
+                      onClick={() => resetCard(card.id)}
                       className="shrink-0 rounded-lg border border-edge px-2.5 py-1 font-mono text-[9px] uppercase tracking-wider text-mute transition-colors hover:border-psa/50 hover:text-psa"
                     >
                       reset
@@ -341,29 +307,9 @@ export default function HoloBoundsEditor() {
                   )}
                 </div>
 
-                {/* type selector */}
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {TYPES.map((t) => (
-                    <button
-                      key={t.value}
-                      onClick={() => setType(selected.id, t.value)}
-                      title={t.hint}
-                      className={`rounded-lg border px-2 py-2 text-center transition-colors ${
-                        effType === t.value
-                          ? "border-iris/60 bg-iris/15 text-bone"
-                          : "border-edge text-mute hover:border-white/25 hover:text-bone"
-                      }`}
-                    >
-                      <span className="block text-xs font-semibold">{t.label}</span>
-                      <span className="block font-mono text-[8px] uppercase tracking-wider text-mute">
-                        {t.hint}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-
-                {/* art + window overlay */}
-                <div className="flex flex-col items-center">
+                <div className="grid gap-5 md:grid-cols-[minmax(0,320px)_minmax(0,1fr)]">
+                  {/* art + window overlay */}
+                  <div className="flex flex-col items-center">
                   <div
                     ref={boxRef}
                     className="relative w-full max-w-[320px] select-none overflow-hidden rounded-lg border border-edge bg-ink"
@@ -372,8 +318,8 @@ export default function HoloBoundsEditor() {
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
-                      src={selected.image}
-                      alt={selected.name}
+                      src={card.image}
+                      alt={card.name}
                       className="block w-full select-none"
                       draggable={false}
                     />
@@ -458,38 +404,61 @@ export default function HoloBoundsEditor() {
                     {effType === "reverse" && "Box = the matte artwork; everything else foils."}
                     {effType === "none" && "Matte card - no foil."}
                   </p>
+                  </div>
 
-                  {showRect && (
-                    <div className="mt-3 grid w-full max-w-[320px] grid-cols-4 gap-2">
-                      {(["x", "y", "w", "h"] as const).map((k) => (
-                        <label key={k} className="block">
-                          <span className="font-mono text-[9px] uppercase tracking-wider text-mute">
-                            {k}
+                  <div className="flex flex-col gap-4">
+                    <div className="grid grid-cols-2 gap-2">
+                      {TYPES.map((t) => (
+                        <button
+                          key={t.value}
+                          type="button"
+                          onClick={() => setType(card.id, t.value)}
+                          title={t.hint}
+                          className={`rounded-lg border px-2 py-2 text-center transition-colors ${
+                            effType === t.value
+                              ? "border-iris/60 bg-iris/15 text-bone"
+                              : "border-edge text-mute hover:border-white/25 hover:text-bone"
+                          }`}
+                        >
+                          <span className="block text-xs font-semibold">{t.label}</span>
+                          <span className="block font-mono text-[8px] uppercase tracking-wider text-mute">
+                            {t.hint}
                           </span>
-                          <input
-                            type="number"
-                            min={0}
-                            max={1}
-                            step={0.005}
-                            value={Number(effWindow[k].toFixed(3))}
-                            onChange={(e) =>
-                              setWindow(selected.id, {
-                                ...effWindow,
-                                [k]: clamp(parseFloat(e.target.value) || 0, 0, 1),
-                              })
-                            }
-                            className="mt-1 w-full rounded-md border border-edge bg-ink px-2 py-1 font-mono text-xs text-bone outline-none focus:border-iris"
-                          />
-                        </label>
+                        </button>
                       ))}
                     </div>
-                  )}
+
+                    {showRect && (
+                      <div className="grid grid-cols-4 gap-2">
+                        {(["x", "y", "w", "h"] as const).map((k) => (
+                          <label key={k} className="block">
+                            <span className="font-mono text-[9px] uppercase tracking-wider text-mute">
+                              {k}
+                            </span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={1}
+                              step={0.005}
+                              value={Number(effWindow[k].toFixed(3))}
+                              onChange={(e) =>
+                                setWindow(card.id, {
+                                  ...effWindow,
+                                  [k]: clamp(parseFloat(e.target.value) || 0, 0, 1),
+                                })
+                              }
+                              className="mt-1 w-full rounded-md border border-edge bg-ink px-2 py-1 font-mono text-xs text-bone outline-none focus:border-iris"
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             )}
           </section>
-        </div>
       </div>
-    </main>
+    </AdminShell>
   );
 }
